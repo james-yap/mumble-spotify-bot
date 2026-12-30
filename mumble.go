@@ -71,35 +71,30 @@ type request struct {
 }
 
 func answer(ctx context.Context, cmd string) (string, error) {
-	if cmd == "!help" {
-		return "Live audio plays in Mumble. Optional Spotify commands: !jam — invite; !np — host's current track; !queue — next five.", nil
-	}
-	j, err := activeJam()
-	if err != nil {
-		return "", err
-	}
-	if j.URL == "" {
-		return "No Spotify Jam shared right now.", nil
-	}
-	if cmd == "!jam" {
+	switch cmd {
+	case "!help":
+		return "Play Spotify to this speaker via Spotify Connect, and start a Spotify Jam so others can queue tracks. Commands: !jam — Jam invite; !np — current track; !queue — next five.", nil
+	case "!jam":
+		j, err := activeJam()
+		if err != nil {
+			return "", err
+		}
+		if j.URL == "" {
+			return "No Spotify Jam shared right now.", nil
+		}
 		return `<a href="` + html.EscapeString(j.URL) + `">Join Spotify Jam</a>`, nil
+	case "!np", "!queue":
+		return soloistPlayback(ctx, cmd)
+	default:
+		return "", nil
 	}
-	msg, err := playback(ctx, cmd)
-	if errors.Is(err, os.ErrNotExist) {
-		return "The host hasn't linked Spotify. Use !jam to join.", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	// A slow request must not return private listening data after clear/logout.
-	current, err := activeJam()
-	if current != j {
-		return "The shared Jam changed. Try !jam.", err
-	}
-	return msg, err
 }
 
 func run(ctx context.Context) error {
+	return runWithHook(ctx, nil)
+}
+
+func runWithHook(ctx context.Context, onAudioReady func(bus *audioBus)) error {
 	host := os.Getenv("MUMBLE_HOST")
 	if host == "" {
 		host = "127.0.0.1"
@@ -170,13 +165,28 @@ func run(ctx context.Context) error {
 	}
 	log.Printf("Connected to Mumble at %s as %s, configured channel /%s", addr, cfg.Username, path)
 	ctx, cancel := context.WithCancel(ctx)
+	bus, err := startAudioBus(ctx)
+	if err != nil {
+		cancel()
+		return err
+	}
+	if onAudioReady != nil {
+		onAudioReady(bus)
+	}
 	audioDone := make(chan error, 1)
 	go func() {
 		defer close(audioDone)
-		audioDone <- stream(ctx, client, channel, port, bitrate)
+		audioDone <- stream(ctx, client, channel, bus, bitrate)
+	}()
+	soloistDone := make(chan struct{})
+	go func() {
+		defer close(soloistDone)
+		runSoloist(ctx, bus.env, speakerSink, speakerName(cfg.Username))
 	}()
 	defer func() {
 		cancel()
+		<-soloistDone
+		bus.Close()
 		<-audioDone
 	}()
 	var nextLookup time.Time

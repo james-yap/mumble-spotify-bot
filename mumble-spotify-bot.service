@@ -1,6 +1,6 @@
 [Unit]
-Description=Mumble Jukebox stereo voice bot and Spotify Jam invitations
-After=pipewire.service
+Description=JamBot Spotify Connect speaker for Mumble
+After=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/mumble-spotify-bot run
@@ -9,7 +9,7 @@ Restart=on-failure
 RestartSec=20s
 UMask=0077
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=default.target

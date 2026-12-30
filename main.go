@@ -20,20 +20,22 @@ const name = "mumble-spotify-bot"
 const usage = `mumble-spotify-bot COMMAND
   start | stop | restart | enable | disable | status | logs
       Manage the systemd user service. enable/disable also start/stop it.
+  setup-api-key
+      Save your Spotify Soloist API key so JamBot appears as a Spotify Connect
+      speaker (requires Spotify Premium).
+  pair
+      Pair JamBot via Spotify Connect in the foreground (optional; you can also
+      select JamBot directly in Spotify while the service is running).
   jam       Paste an invite from Spotify > Start a Jam > Invite. Expires in 4h.
-  clear     Stop sharing the invite and playback info. End the Jam in Spotify.
-  login CLIENT_ID   Optional read-only Spotify access for !np and !queue.
-      Register http://127.0.0.1:8898/callback in your Spotify Web API app.
-      Connect over SSH with -L 127.0.0.1:8898:127.0.0.1:8898 for login.
-  logout    Delete local Spotify credentials and clear the shared invite.
+  clear     Stop sharing the Jam invite. End the Jam in Spotify.
   run       Run in foreground. MUMBLE_HOST=127.0.0.1 MUMBLE_PORT=64738
-      MUMBLE_CHANNEL=/ MUMBLE_USERNAME=JamBot and optional MUMBLE_PASSWORD.
-      Set MUMBLE_CERT_SHA256 to pin a self-signed server certificate.
+      MUMBLE_CHANNEL=/ MUMBLE_USERNAME=JamBot, optional MUMBLE_PASSWORD,
+      MUMBLE_CERT_SHA256, and SPOTIFY_DEVICE_NAME=JamBot.
 
-Mumble: !jam, !np, !queue, !help. Only users in the bot's channel receive
-private replies. The service exposes the PipeWire playback destination
-"Mumble Jukebox" (mumble-jukebox-64738 by default) for audio you supply.
-Login is optional and only reads metadata. It does not send Spotify audio.`
+JamBot runs Spotify Soloist over a private headless PipeWire bridge and streams
+stereo Opus directly into Mumble. Use Spotify Connect to play to JamBot and
+Spotify Jam so collaborators can queue music.
+Mumble (private replies in the bot's channel): !jam, !np, !queue, !help.`
 
 // The working directory is always the private per-user config directory.
 func save(path string, value any) error {
@@ -59,18 +61,6 @@ func load(path string, value any) error {
 		return err
 	}
 	return json.Unmarshal(b, value)
-}
-
-func locked(fn func() error) error {
-	f, err := os.Open(".")
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	return fn()
 }
 
 type jam struct {
@@ -125,7 +115,7 @@ func cli(args []string) error {
 		fmt.Println(usage)
 		return nil
 	}
-	if (args[0] == "login" && len(args) != 2) || (args[0] != "login" && len(args) != 1) {
+	if len(args) != 1 {
 		return errors.New(usage)
 	}
 	home, err := os.UserConfigDir()
@@ -142,8 +132,10 @@ func cli(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
-	case "login":
-		return login(ctx, args[1])
+	case "setup-api-key":
+		return setupSoloistAPIKey(ctx)
+	case "pair":
+		return pairSoloist(ctx)
 	case "jam":
 		fmt.Print("Paste Spotify Jam invite URL: ")
 		s := bufio.NewScanner(os.Stdin)
@@ -153,15 +145,13 @@ func cli(args []string) error {
 		return share(strings.TrimSpace(s.Text()))
 	case "clear":
 		return remove("jam.json")
-	case "logout":
-		return locked(func() error { return errors.Join(remove("jam.json"), remove("account.json")) })
 	case "status":
 		j, err := activeJam()
 		if err != nil {
 			return err
 		}
-		_, err = os.Stat("account.json")
-		fmt.Printf("Spotify credentials saved: %t\nSharing Jam: %t\n", err == nil, j.URL != "")
+		soloistStatus(ctx)
+		fmt.Printf("Sharing Jam: %t\n", j.URL != "")
 		return manage("status")
 	case "enable", "disable", "start", "stop", "restart", "logs":
 		return manage(args[0])

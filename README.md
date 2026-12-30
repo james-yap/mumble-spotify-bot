@@ -1,33 +1,37 @@
 # Mumble Spotify Bot
 
-A Linux voice bot that sends stereo audio from a dedicated PipeWire output to one channel on a **local or remote Mumble server**. It can also share a Spotify Jam invite and answer questions about the host’s playback in private messages.
+A headless Linux voice bot that appears as a **Spotify Connect speaker** (via [Spotify Soloist](https://developer.spotify.com/documentation/soloist)) and streams stereo Opus audio straight into one channel on a **local or remote Mumble server**. Use Spotify to control playback and **Spotify Jam** so collaborators can queue music.
 
-**Spotify is optional.** The bot does not fetch audio from Spotify, control playback, or create a Jam. You choose which local application sends audio to **Mumble Jukebox**. The Spotify commands work independently of that audio.
+The bot runs its own private, headless PipeWire audio bridge internally—no desktop environment, desktop audio mixer, or physical sound card is required.
 
 ## Requirements
 
 - A reachable Mumble server. The bot needs permission to enter the target channel, speak, and send text messages.
-- A running PipeWire session with `pw-record`. Run the bot and the application supplying audio as the same Linux user. The bundled service uses systemd **user** units.
-- Go 1.26 or later with cgo enabled, a C compiler, `pkg-config`, the Opus development library, Git, and Make.
+- A Spotify Premium account to generate a personal [Spotify Soloist API key](https://developer.spotify.com/).
+- PipeWire and WirePlumber packages (`pipewire`, `pipewire-bin`, `wireplumber`), `curl`, Go 1.26 or later with cgo enabled, a C compiler, `pkg-config`, the Opus development library, Git, and Make.
 
-On Debian or Ubuntu, install the build dependencies and PipeWire tools with the following command. Install [Go](https://go.dev/doc/install) separately if the distribution version is older than 1.26.
+On Debian or Ubuntu, install the runtime and build dependencies with:
 
 ```sh
-sudo apt install git make build-essential pkg-config libopus-dev pipewire-bin
+sudo apt install git make curl build-essential pkg-config libopus-dev pipewire pipewire-bin wireplumber
 ```
+
+Install [Go](https://go.dev/doc/install) separately if the distribution version is older than 1.26.
 
 ## Quick start
 
-Run these commands as your regular user, not root. Start PipeWire on the bot host and make sure your Mumble server is running.
+Run these commands as your regular user, not root.
 
 ```sh
 git clone https://github.com/james-yap/mumble-spotify-bot.git
 cd mumble-spotify-bot
+make install-soloist
 make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`make install` builds the binary in `~/.local/bin`, installs the [user unit](mumble-spotify-bot.service), and reloads systemd. It does not start the bot. Add `~/.local/bin` to your shell’s `PATH` permanently if needed.
+- `make install-soloist` downloads Spotify’s official Soloist binary (`x86_64`, `arm64`, or `arm32`) into `~/.local/bin/soloist`.
+- `make install` builds `mumble-spotify-bot` in `~/.local/bin`, installs the [user unit](mumble-spotify-bot.service), and reloads systemd. It does not start the bot. Add `~/.local/bin` to your shell’s `PATH` permanently if needed.
 
 ### 1. Choose a server and channel
 
@@ -49,6 +53,9 @@ install -m 600 mumble.env.example "$config/mumble.env"
 | `MUMBLE_USERNAME` | Bot’s display name; choose one not already in use |
 | `MUMBLE_CHANNEL` | Existing channel path, e.g. `"/Friends/Music Room"` |
 | `MUMBLE_PASSWORD` | Optional server password, not a Spotify credential |
+| `SPOTIFY_DEVICE_NAME` | Spotify Connect speaker name (defaults to `MUMBLE_USERNAME`, i.e. `JamBot`) |
+| `SPOTIFY_INITIAL_VOLUME` | Optional initial speaker volume (`0`–`100`) |
+| `SPOTIFY_VOLUME_NORMALIZATION` | Optional loudness normalization (`off`, `quiet`, `normal`, `loud`, or `auto`) |
 
 To switch servers, edit `~/.config/mumble-spotify-bot/mumble.env` ([example](mumble.env.example)). For instance:
 
@@ -58,59 +65,43 @@ MUMBLE_PORT=64738
 MUMBLE_CHANNEL=/Friends
 ```
 
-Check the password and any certificate fingerprint before changing servers. **A shared Jam follows the bot.** Run `mumble-spotify-bot clear` first if the new channel shouldn’t see the invite or playback information. Apply the change with `mumble-spotify-bot restart` if the service is already running.
+Check the password and any certificate fingerprint before changing servers. **A shared Jam follows the bot.** Run `mumble-spotify-bot clear` first if the new channel shouldn’t see the invite. Apply the change with `mumble-spotify-bot restart` if the service is already running.
 
-### 2. Start and check the bot
+### 2. Configure your Spotify Soloist API key
+
+Generate a **Spotify Soloist API key** in the [Spotify Developer Dashboard](https://developer.spotify.com/) (requires Spotify Premium), then save it locally:
+
+```sh
+mumble-spotify-bot setup-api-key
+```
+
+### 3. Start the bot and play Spotify
 
 ```sh
 mumble-spotify-bot start
 mumble-spotify-bot status
 ```
 
-Join the same channel in Mumble and send `!help`. You should receive a **private reply**. To start automatically with your systemd user session, run `mumble-spotify-bot enable`.
+Open Spotify on any phone or computer on the same local network, tap the **Devices / Connect** icon, and select **JamBot**. Audio plays straight into the Mumble channel in 48 kHz stereo Opus and stops transmitting during silence. If the bot is muted, suppressed, or moved out of the configured channel, it won’t transmit there.
 
-### 3. Send audio
-
-In your desktop audio mixer, set **only the intended application’s** playback device to **Mumble Jukebox**. Don’t make it the system default or route Mumble’s own output back into it. Anything sent to that device can be heard in the channel.
-
-To play a local WAV file you have permission to share, target the device by name (replace `64738` if you changed the port):
-
-```sh
-pw-play --target mumble-jukebox-64738 -P '{ node.dont-fallback = true }' ./example.wav
-```
-
-The bot encodes 48 kHz stereo audio as Opus, stops sending during silence, and removes the output when it exits. It doesn’t capture the default microphone or desktop mix. If the bot is muted, suppressed, or moved out of the configured channel, it won’t transmit there.
+To start automatically with your systemd user session (including on a headless server after `loginctl enable-linger "$USER"`), run `mumble-spotify-bot enable`.
 
 ## Spotify Jam and chat commands
 
-In Spotify, start a Jam and copy the invite link. Run `mumble-spotify-bot jam` and paste just the HTTPS URL at the prompt. The bot accepts links on `spotify.link` or `open.spotify.com`. **No Spotify login is needed to share an invite.**
+In Spotify while playing to **JamBot**, start a **Jam** and copy the invite link. Run `mumble-spotify-bot jam` and paste just the HTTPS URL at the prompt. The bot accepts links on `spotify.link` or `open.spotify.com`.
 
 Anyone in the configured channel can send these commands while the bot is there. Replies go only to the sender; a command typed into channel chat is still visible to the channel.
 
-| Command | Private reply | Requires |
-| --- | --- | --- |
-| `!help` | Command summary | Nothing extra |
-| `!jam` | Link to join the Jam | Shared invite |
-| `!np` | Host’s current Spotify track | Shared invite and login |
-| `!queue` | Up to five upcoming items | Shared invite and login |
+| Command | Private reply |
+| --- | --- |
+| `!help` | Command summary |
+| `!jam` | Link to join the shared Spotify Jam |
+| `!np` | Track currently playing on JamBot |
+| `!queue` | Up to five upcoming tracks on JamBot |
 
-`!np` and `!queue` share a two-second cooldown across all users. They describe the linked **account**, not necessarily the audio going to Mumble or even the Jam itself.
+`!np` and `!queue` read live state from Soloist’s local loopback WebSocket API only while JamBot itself is the active Spotify Connect speaker (with a two-second cooldown across all users). They do not require a separate Spotify Web API app or OAuth login and will not expose listening on your other devices.
 
-Sharing expires **four hours after you paste the link**. The bot doesn’t check whether the Jam has ended. Run `mumble-spotify-bot clear` to stop sharing the invite and playback information immediately. End the Jam separately in Spotify. Neither action stops the PipeWire stream.
-
-### Optional: link the host’s Spotify account
-
-1. Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard) with Web API access. Register the redirect URI **`http://127.0.0.1:8898/callback`** exactly, including the path.
-2. On the bot host, run `mumble-spotify-bot login YOUR_CLIENT_ID`. Use the **client ID**, not a client secret.
-3. Open the printed URL in a browser and approve access within five minutes. Check the terminal for `Linked Spotify (read-only).` The bot uses OAuth with PKCE and requests only `user-read-playback-state`.
-
-If the browser is on another machine, start an SSH session with this loopback tunnel **before** running `login` in that session:
-
-```sh
-ssh -L 127.0.0.1:8898:127.0.0.1:8898 user@bot-host
-```
-
-Run `mumble-spotify-bot logout` to delete the local tokens and invite. To revoke the app’s access at Spotify as well, use [your account’s Apps page](https://www.spotify.com/account/apps/).
+Sharing a Jam invite expires **four hours after you paste the link**. Run `mumble-spotify-bot clear` to stop sharing the invite immediately, and end the Jam separately in Spotify.
 
 ## Operations
 
@@ -118,18 +109,27 @@ Run `mumble-spotify-bot logout` to delete the local tokens and invite. To revoke
 | --- | --- |
 | `start`, `stop`, `restart` | Control the user service now |
 | `enable`, `disable` | Enable and start, or disable and stop, the user service |
-| `status` | Show whether credentials are saved, whether an invite is shared, and systemd status |
+| `setup-api-key` | Save your Spotify Soloist API key |
+| `pair` | Optionally pair via Spotify Connect in the foreground |
+| `jam`, `clear` | Share or stop sharing a Spotify Jam invite URL |
+| `status` | Show Soloist speaker state, Jam state, and systemd status |
 | `logs` | Show the last 50 journal entries |
 | `run` | Run in the foreground, reading the process environment, **not** `mumble.env` |
 | `--help` | List all commands |
 
-To update, run `git pull --ff-only` and `make install` in the checkout, then `mumble-spotify-bot restart`. To remove the service, run `mumble-spotify-bot disable` and `mumble-spotify-bot logout`, remove `~/.config/systemd/user/mumble-spotify-bot.service` and `~/.local/bin/mumble-spotify-bot`, then run `systemctl --user daemon-reload`. The configuration directory remains until you remove it.
+**Soloist 90-day build expiry:** Official Spotify Soloist builds expire 90 days after release (exiting with code `10`). Refresh the binary anytime with:
+
+```sh
+make install-soloist && mumble-spotify-bot restart
+```
+
+To update the bot itself, run `git pull --ff-only && make install && mumble-spotify-bot restart`. To remove the service, run `mumble-spotify-bot disable`, remove `~/.config/systemd/user/mumble-spotify-bot.service`, `~/.local/bin/mumble-spotify-bot`, and `~/.local/bin/soloist`, then run `systemctl --user daemon-reload`. The configuration directory remains until you remove it.
 
 ### Private files and server identity
 
 The CLI and bot share `$XDG_CONFIG_HOME/mumble-spotify-bot` (normally `~/.config/mumble-spotify-bot`). The bundled unit always looks for `mumble.env` under `~/.config/mumble-spotify-bot`. If you customize `XDG_CONFIG_HOME`, use the same value in the shell and user service so they see the same state.
 
-- `mumble.env` can contain the server password. `account.json` contains OAuth tokens. These files are **not encrypted**. Keep the directory private and don’t attach its contents to bug reports.
+- `mumble.env` can contain the server password. `soloist/` stores your Soloist API key and Spotify Connect session credentials. Keep the directory private (`0700`) and don’t attach its contents to bug reports.
 - `jam.json` stores the invite and expiration time. Expiration stops replies but doesn’t erase the file; `clear` removes it.
 
 By default, the bot verifies server certificates against the system trust store and the configured host. The one exception is `127.0.0.1`: the bot trusts the first certificate on that port and saves its SHA-256 fingerprint in `mumble-PORT.pin`. A changed local certificate blocks reconnects. Verify the replacement before removing **only that port’s pin** and restarting.
@@ -144,10 +144,10 @@ Start with `mumble-spotify-bot logs`.
 | --- | --- |
 | Connection refused or channel not found | Confirm the server host, port, password, and exact channel path. The bot doesn’t create channels. |
 | Certificate verification failed | Check that the hostname matches the certificate. For a self-signed certificate, configure the verified fingerprint as described above. |
-| No Jukebox output | Check that `pw-record` is installed, `pw-link -i` lists the sink, and PipeWire runs in the bot’s user session. |
-| Bot joins but stays silent | Check the application’s output device, bot channel, mute state, and Speak permission. Recheck routing after a restart. |
+| JamBot doesn’t appear in Spotify Connect | Ensure your phone/computer is on the same LAN (not isolated or behind a VPN blocking mDNS UDP 5353), check `mumble-spotify-bot status`, and verify `soloist` hasn’t hit its 90-day build expiry. |
+| Private audio bridge failed to start | Confirm `pipewire`, `wireplumber`, `pw-record`, and `pw-link` are installed (`sudo apt install pipewire pipewire-bin wireplumber`). |
+| Bot joins but stays silent | Confirm Spotify is playing to **JamBot** (and volume isn’t muted), and check the bot’s channel, mute state, and Speak permission in Mumble. |
 | No chat reply | Join the configured channel and send just `!help`. Check text permissions for both accounts. |
-| Spotify lookup fails | Check `status`, the host’s active player, and the app’s access to the account. Repeat `login` if token refresh failed. |
 | Service stopped after a kick or ban | The bot exits cleanly in these cases. Resolve the server restriction before starting it again. Other failures retry after 20 seconds under systemd. |
 
 ## Development
@@ -160,15 +160,9 @@ go build -tags nolibopusfile -o mumble-spotify-bot .
 MUMBLE_CHANNEL=/Friends ./mumble-spotify-bot run
 ```
 
-Run `make test` for the test suite. `TestInvitePrivacy` checks rejected invite URLs and expiration. `TestLocalMumble` and `TestConfiguredMumble` start temporary servers on separate loopback addresses, check private replies, send a short left-channel test tone, and check sink cleanup. The configured-host test also checks certificate verification and fingerprint matching. Both integration tests skip if `mumble-server` isn’t on `PATH`; otherwise they require a running PipeWire session, `pw-record`, `pw-link`, and `pw-play`. No Spotify credentials are needed.
+Run `make test` for the test suite. It verifies invite privacy, Soloist CLI argument validation, local WebSocket `!np`/`!queue` handling, Soloist supervision (`SIGTERM` and expired build exit code `10`), and full local + configured-host Mumble integration (including TLS certificate verification, fingerprint matching, and 44.1 kHz float32 stereo playback through the private headless PipeWire bridge). Integration tests skip if `mumble-server` isn’t on `PATH`; no running desktop PipeWire session or Spotify credentials are needed.
 
-To run only the offline invite checks:
-
-```sh
-go test -tags nolibopusfile -run '^TestInvitePrivacy$' .
-```
-
-When reporting a problem, include your OS, Go and PipeWire versions, the command you ran, and relevant redacted log lines. Omit passwords, tokens, authorization URLs, and Jam links.
+When reporting a problem, include your OS, Go, PipeWire, and `soloist --version` output, the command you ran, and relevant redacted log lines. Omit passwords, API keys, and Jam links.
 
 ## License
 
