@@ -210,7 +210,15 @@ func runSoloist(ctx context.Context, env []string, sink, deviceName string) {
 			log.Printf("Failed to start Spotify Soloist: %v", err)
 		} else {
 			log.Printf("Spotify Connect speaker: %q (routing directly into Mumble)", deviceName)
+			avahiCtx, stopAvahi := context.WithCancel(ctx)
+			avahiDone := make(chan struct{})
+			go func() {
+				defer close(avahiDone)
+				publishAvahi(avahiCtx, cmd.Process.Pid, deviceName)
+			}()
 			err = cmd.Wait()
+			stopAvahi()
+			<-avahiDone
 		}
 		if ctx.Err() != nil {
 			return
@@ -231,6 +239,108 @@ func runSoloist(ctx context.Context, env []string, sink, deviceName string) {
 		}
 		backoff = min(backoff*2, 60*time.Second)
 	}
+}
+
+// Soloist's built-in mDNS responder can pick a Docker bridge IP on multi-homed
+// Linux hosts. Mirror its ZeroConf port through Avahi when available so each
+// LAN interface advertises its own reachable address.
+func publishAvahi(ctx context.Context, pid int, deviceName string) {
+	bin, err := exec.LookPath("avahi-publish-service")
+	if err != nil {
+		return
+	}
+	port := waitForZeroConfPort(ctx, pid)
+	if port == 0 {
+		return
+	}
+	cmd := exec.CommandContext(ctx, bin,
+		deviceName, "_spotify-connect._tcp", strconv.Itoa(port),
+		"CPath=/zc", "VERSION=1.0", "Stack=SP",
+	)
+	cmd.Stderr = os.Stderr
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 2 * time.Second
+	if err := cmd.Start(); err != nil {
+		log.Printf("Avahi advertisement unavailable: %v", err)
+		return
+	}
+	log.Printf("Advertising Spotify Connect speaker %q via Avahi on port %d", deviceName, port)
+	_ = cmd.Wait()
+}
+
+func waitForZeroConfPort(ctx context.Context, pid int) int {
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if port := soloistZeroConfPort(pid); port > 0 {
+			return port
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-deadline.C:
+			return 0
+		case <-ticker.C:
+		}
+	}
+}
+
+func soloistZeroConfPort(pid int) int {
+	entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	if err != nil {
+		return 0
+	}
+	inodes := make(map[string]struct{})
+	for _, entry := range entries {
+		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, entry.Name()))
+		if err != nil {
+			continue
+		}
+		if inode, ok := strings.CutPrefix(target, "socket:["); ok && strings.HasSuffix(inode, "]") {
+			inodes[inode[:len(inode)-1]] = struct{}{}
+		}
+	}
+	if len(inodes) == 0 {
+		return 0
+	}
+	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if port := parseProcTCPZeroConfPort(string(b), inodes); port > 0 {
+			return port
+		}
+	}
+	return 0
+}
+
+func parseProcTCPZeroConfPort(table string, inodes map[string]struct{}) int {
+	lines := strings.Split(table, "\n")
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 10 || fields[3] != "0A" {
+			continue
+		}
+		if _, ok := inodes[fields[9]]; !ok {
+			continue
+		}
+		addrHex, portHex, ok := strings.Cut(fields[1], ":")
+		if !ok {
+			continue
+		}
+		// Skip Soloist's loopback WebSocket listener (127.0.0.1 / ::1).
+		if addrHex == "0100007F" || addrHex == "00000000000000000000000001000000" {
+			continue
+		}
+		port, err := strconv.ParseUint(portHex, 16, 16)
+		if err == nil && port > 0 {
+			return int(port)
+		}
+	}
+	return 0
 }
 
 func soloistStatus(ctx context.Context) {

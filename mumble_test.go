@@ -104,6 +104,17 @@ func TestSoloistArgs(t *testing.T) {
 	}
 }
 
+func TestParseProcTCPZeroConfPort(t *testing.T) {
+	table := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:A2DF 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1001 1 0 100 0 0 10 0
+   1: 00000000:DF09 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1002 1 0 100 0 0 10 0
+`
+	port := parseProcTCPZeroConfPort(table, map[string]struct{}{"1001": {}, "1002": {}})
+	if port != 0xDF09 {
+		t.Fatalf("got port %d, want %d", port, 0xDF09)
+	}
+}
+
 func writeWSServerText(conn net.Conn, payload any) error {
 	b, err := json.Marshal(payload)
 	if err != nil {
