@@ -26,8 +26,9 @@ const usage = `mumble-spotify-bot COMMAND
       Register http://127.0.0.1:8898/callback in your Spotify Web API app.
       Connect over SSH with -L 127.0.0.1:8898:127.0.0.1:8898 for login.
   logout    Delete local Spotify credentials and clear the shared invite.
-  run       Run in foreground. MUMBLE_PORT=64738 MUMBLE_CHANNEL=/
-      MUMBLE_USERNAME=JamBot and optional MUMBLE_PASSWORD.
+  run       Run in foreground. MUMBLE_HOST=127.0.0.1 MUMBLE_PORT=64738
+      MUMBLE_CHANNEL=/ MUMBLE_USERNAME=JamBot and optional MUMBLE_PASSWORD.
+      Set MUMBLE_CERT_SHA256 to pin a self-signed server certificate.
 
 Mumble: !jam, !np, !queue, !help. Only users in the bot's channel receive
 private replies. The service exposes the PipeWire playback destination

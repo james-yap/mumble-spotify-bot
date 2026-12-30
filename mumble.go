@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -19,8 +20,30 @@ import (
 	"layeh.com/gumble/gumbleutil"
 )
 
-// Trust the local Mumble certificate on first use, then require that exact
-// certificate before sending credentials. The address is always loopback.
+func mumbleTLS(host string, port int, fingerprint string) (*tls.Config, error) {
+	if fingerprint == "" && host == "127.0.0.1" {
+		return localTLS(port), nil
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+	if fingerprint == "" {
+		return cfg, nil
+	}
+	pin, err := hex.DecodeString(strings.ReplaceAll(fingerprint, ":", ""))
+	if err != nil || len(pin) != sha256.Size {
+		return nil, errors.New("MUMBLE_CERT_SHA256 must be a SHA-256 certificate fingerprint (64 hex digits)")
+	}
+	// An explicit leaf certificate pin replaces CA and hostname verification.
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyConnection = func(s tls.ConnectionState) error {
+		if sha256.Sum256(s.PeerCertificates[0].Raw) != [sha256.Size]byte(pin) {
+			return errors.New("Mumble server certificate does not match MUMBLE_CERT_SHA256")
+		}
+		return nil
+	}
+	return cfg, nil
+}
+
+// Preserve trust on first use and existing pins only for the original loopback address.
 func localTLS(port int) *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true, VerifyConnection: func(s tls.ConnectionState) error {
 		path := fmt.Sprintf("mumble-%d.pin", port)
@@ -77,6 +100,10 @@ func answer(ctx context.Context, cmd string) (string, error) {
 }
 
 func run(ctx context.Context) error {
+	host := os.Getenv("MUMBLE_HOST")
+	if host == "" {
+		host = "127.0.0.1"
+	}
 	port := 64738
 	if raw := os.Getenv("MUMBLE_PORT"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -84,6 +111,11 @@ func run(ctx context.Context) error {
 			return errors.New("invalid MUMBLE_PORT")
 		}
 		port = n
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	tlsConfig, err := mumbleTLS(host, port, os.Getenv("MUMBLE_CERT_SHA256"))
+	if err != nil {
+		return err
 	}
 	cfg := gumble.NewConfig()
 	cfg.Username = os.Getenv("MUMBLE_USERNAME")
@@ -128,7 +160,7 @@ func run(ctx context.Context) error {
 			}
 		},
 	})
-	client, err := gumble.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, fmt.Sprintf("127.0.0.1:%d", port), cfg, localTLS(port))
+	client, err := gumble.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, addr, cfg, tlsConfig)
 	if err != nil {
 		return err
 	}
@@ -136,7 +168,7 @@ func run(ctx context.Context) error {
 	if channel == nil {
 		return fmt.Errorf("Mumble channel /%s not found", path)
 	}
-	log.Printf("Connected to local Mumble as %s, configured channel /%s", cfg.Username, path)
+	log.Printf("Connected to Mumble at %s as %s, configured channel /%s", addr, cfg.Username, path)
 	ctx, cancel := context.WithCancel(ctx)
 	audioDone := make(chan error, 1)
 	go func() {

@@ -1,12 +1,12 @@
 # Mumble Spotify Bot
 
-A Linux voice bot that sends stereo audio from a dedicated PipeWire output to one channel on a **local Mumble server**. It can also share a Spotify Jam invite and answer questions about the host’s playback in private messages.
+A Linux voice bot that sends stereo audio from a dedicated PipeWire output to one channel on a **local or remote Mumble server**. It can also share a Spotify Jam invite and answer questions about the host’s playback in private messages.
 
 **Spotify is optional.** The bot does not fetch audio from Spotify, control playback, or create a Jam. You choose which local application sends audio to **Mumble Jukebox**. The Spotify commands work independently of that audio.
 
 ## Requirements
 
-- A Mumble server listening on `127.0.0.1` on the bot’s machine. The bot needs permission to enter the target channel, speak, and send text messages. Remote server addresses aren’t supported.
+- A reachable Mumble server. The bot needs permission to enter the target channel, speak, and send text messages.
 - A running PipeWire session with `pw-record`. Run the bot and the application supplying audio as the same Linux user. The bundled service uses systemd **user** units.
 - Go 1.26 or later with cgo enabled, a C compiler, `pkg-config`, the Opus development library, Git, and Make.
 
@@ -18,7 +18,7 @@ sudo apt install git make build-essential pkg-config libopus-dev pipewire-bin
 
 ## Quick start
 
-Run these commands as your regular user, not root. Start the local Mumble server and PipeWire first.
+Run these commands as your regular user, not root. Start PipeWire on the bot host and make sure your Mumble server is running.
 
 ```sh
 git clone https://github.com/james-yap/mumble-spotify-bot.git
@@ -29,9 +29,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 `make install` builds the binary in `~/.local/bin`, installs the [user unit](mumble-spotify-bot.service), and reloads systemd. It does not start the bot. Add `~/.local/bin` to your shell’s `PATH` permanently if needed.
 
-### 1. Choose a channel
+### 1. Choose a server and channel
 
-The defaults are port `64738`, username `JamBot`, the root channel `/`, and no password. **To avoid transmitting in the root channel**, configure a different channel before starting the bot. Skip this step if the defaults are right for you.
+The defaults are `127.0.0.1:64738`, username `JamBot`, the root channel `/`, and no password. **To avoid transmitting in the root channel**, configure a different channel before starting the bot. Skip this step if the defaults are right for you.
 
 ```sh
 config="$HOME/.config/mumble-spotify-bot"
@@ -43,12 +43,22 @@ install -m 600 mumble.env.example "$config/mumble.env"
 
 | Variable | Meaning |
 | --- | --- |
-| `MUMBLE_PORT` | Local server port, from `1` to `65535` |
+| `MUMBLE_HOST` | DNS name or IP address without a scheme, port, or brackets (e.g. `voice.example.org` or `2001:db8::1`) |
+| `MUMBLE_PORT` | Server port, from `1` to `65535` |
+| `MUMBLE_CERT_SHA256` | Optional certificate fingerprint for [explicit trust](#private-files-and-server-identity), including self-signed servers |
 | `MUMBLE_USERNAME` | Bot’s display name; choose one not already in use |
 | `MUMBLE_CHANNEL` | Existing channel path, e.g. `"/Friends/Music Room"` |
 | `MUMBLE_PASSWORD` | Optional server password, not a Spotify credential |
 
-The service reads [the environment file](mumble.env.example) at startup. Restart it after editing the file.
+To switch servers, edit `~/.config/mumble-spotify-bot/mumble.env` ([example](mumble.env.example)). For instance:
+
+```ini
+MUMBLE_HOST=voice.example.org
+MUMBLE_PORT=64738
+MUMBLE_CHANNEL=/Friends
+```
+
+Check the password and any certificate fingerprint before changing servers. **A shared Jam follows the bot.** Run `mumble-spotify-bot clear` first if the new channel shouldn’t see the invite or playback information. Apply the change with `mumble-spotify-bot restart` if the service is already running.
 
 ### 2. Start and check the bot
 
@@ -121,7 +131,10 @@ The CLI and bot share `$XDG_CONFIG_HOME/mumble-spotify-bot` (normally `~/.config
 
 - `mumble.env` can contain the server password. `account.json` contains OAuth tokens. These files are **not encrypted**. Keep the directory private and don’t attach its contents to bug reports.
 - `jam.json` stores the invite and expiration time. Expiration stops replies but doesn’t erase the file; `clear` removes it.
-- `mumble-PORT.pin` stores the SHA-256 fingerprint of the first server certificate seen on that port. Make sure the intended server is running on first connection. A changed certificate blocks reconnects. Verify the replacement with the server administrator before removing **only that port’s pin** and restarting.
+
+By default, the bot verifies server certificates against the system trust store and the configured host. The one exception is `127.0.0.1`: the bot trusts the first certificate on that port and saves its SHA-256 fingerprint in `mumble-PORT.pin`. A changed local certificate blocks reconnects. Verify the replacement before removing **only that port’s pin** and restarting.
+
+For a **self-signed remote server**, ask the administrator for the server certificate’s SHA-256 fingerprint over a trusted channel. They can obtain it from the certificate file with `openssl x509 -in server.pem -noout -fingerprint -sha256`. Put only the value after `=` in `MUMBLE_CERT_SHA256` (64 hexadecimal digits, with or without colons). This replaces the normal checks with an exact certificate match, even on loopback. Update the fingerprint after verifying any replacement certificate.
 
 ### Troubleshooting
 
@@ -129,7 +142,8 @@ Start with `mumble-spotify-bot logs`.
 
 | Symptom | What to check |
 | --- | --- |
-| Connection refused or channel not found | Confirm the local port, password, and exact channel path. The bot doesn’t create channels. |
+| Connection refused or channel not found | Confirm the server host, port, password, and exact channel path. The bot doesn’t create channels. |
+| Certificate verification failed | Check that the hostname matches the certificate. For a self-signed certificate, configure the verified fingerprint as described above. |
 | No Jukebox output | Check that `pw-record` is installed, `pw-link -i` lists the sink, and PipeWire runs in the bot’s user session. |
 | Bot joins but stays silent | Check the application’s output device, bot channel, mute state, and Speak permission. Recheck routing after a restart. |
 | No chat reply | Join the configured channel and send just `!help`. Check text permissions for both accounts. |
@@ -146,7 +160,7 @@ go build -tags nolibopusfile -o mumble-spotify-bot .
 MUMBLE_CHANNEL=/Friends ./mumble-spotify-bot run
 ```
 
-Run `make test` for the test suite. `TestInvitePrivacy` checks rejected invite URLs and expiration. `TestLocalMumble` starts a temporary loopback server on a separate port, checks private replies, sends a short left-channel test tone, and checks sink cleanup. It skips if `mumble-server` isn’t on `PATH`; otherwise it requires a running PipeWire session, `pw-record`, `pw-link`, and `pw-play`. Neither test requires Spotify credentials.
+Run `make test` for the test suite. `TestInvitePrivacy` checks rejected invite URLs and expiration. `TestLocalMumble` and `TestConfiguredMumble` start temporary servers on separate loopback addresses, check private replies, send a short left-channel test tone, and check sink cleanup. The configured-host test also checks certificate verification and fingerprint matching. Both integration tests skip if `mumble-server` isn’t on `PATH`; otherwise they require a running PipeWire session, `pw-record`, `pw-link`, and `pw-play`. No Spotify credentials are needed.
 
 To run only the offline invite checks:
 

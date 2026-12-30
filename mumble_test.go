@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -97,8 +99,18 @@ func checkOutput(t *testing.T, port int, probe audioProbe) {
 	}
 }
 
-// Exercise actual TLS login and private replies without touching a running server.
 func TestLocalMumble(t *testing.T) {
+	testMumble(t, "127.0.0.1")
+}
+
+func TestConfiguredMumble(t *testing.T) {
+	// A separate address makes ignoring MUMBLE_HOST fail without external traffic.
+	testMumble(t, "127.0.0.2")
+}
+
+// Exercise actual TLS login and private replies without touching a running server.
+func testMumble(t *testing.T, host string) {
+	t.Helper()
 	bin, err := exec.LookPath("mumble-server")
 	if err != nil {
 		t.Skip("local integration requires mumble-server")
@@ -106,18 +118,20 @@ func TestLocalMumble(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := net.Listen("tcp4", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	addr := ln.Addr().String()
 	ln.Close()
+	t.Setenv("MUMBLE_HOST", "")
+	t.Setenv("MUMBLE_CERT_SHA256", "")
 	t.Setenv("MUMBLE_PORT", strconv.Itoa(port))
 	t.Setenv("MUMBLE_PASSWORD", "test-only")
 	t.Setenv("MUMBLE_USERNAME", "JamBot")
 	t.Setenv("MUMBLE_CHANNEL", "/")
-	ini := fmt.Sprintf("host=127.0.0.1\nport=%d\ndatabase=%s/mumble.sqlite\nserverpassword=test-only\nbonjour=false\n", port, dir)
+	ini := fmt.Sprintf("host=%s\nport=%d\ndatabase=%s/mumble.sqlite\nserverpassword=test-only\nbonjour=false\n", host, port, dir)
 	if err := os.WriteFile("test.ini", []byte(ini), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +175,26 @@ func TestLocalMumble(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Conn.Close()
+	if host != "127.0.0.1" {
+		t.Setenv("MUMBLE_HOST", host)
+		// The test listener recorded this server's self-signed certificate.
+		// The bot must not implicitly trust a local pin for a different host.
+		var pin string
+		if err := load(fmt.Sprintf("mumble-%d.pin", port), &pin); err != nil {
+			t.Fatal(err)
+		}
+		probeCtx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		var certErr *tls.CertificateVerificationError
+		if err := run(probeCtx); !errors.As(err, &certErr) {
+			t.Fatalf("expected an untrusted certificate error, got %v", err)
+		}
+		t.Setenv("MUMBLE_CERT_SHA256", strings.Repeat("00", 32))
+		if err := run(probeCtx); err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("expected a pin mismatch, got %v", err)
+		}
+		t.Setenv("MUMBLE_CERT_SHA256", strings.ToUpper(pin[:2]+":"+pin[2:]))
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx) }()
