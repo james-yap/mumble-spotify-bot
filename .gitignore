@@ -1,0 +1,10 @@
+/mumble-spotify-bot
+/mumble-spotify-bot.test
+
+# Local service configuration, OAuth tokens, Jam links and server pins
+.env
+mumble.env
+account.json
+jam.json
+*.pin
+.save-*
